@@ -1,6 +1,6 @@
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import filedialog, messagebox
 import psutil
 import platform
 import subprocess
@@ -10,54 +10,56 @@ import json
 import datetime
 import re
 import os
+from collections import deque
 
 
-# ==========================================
-# NOVAPC DIAGNOSTICS 3.3
-# ==========================================
+# =========================================================
+# NOVAPC DIAGNOSTICS 4.0
+# =========================================================
 
-APP_NAME = "NovaPC Diagnostics 3.3"
+APP_NAME = "NovaPC Diagnostics 4.0"
 SENSOR_URL = "http://localhost:8085/data.json"
 
-BG = "#101820"
-PANEL = "#1b2835"
-PANEL2 = "#243444"
+BG = "#0b1118"
+SIDEBAR = "#101923"
+PANEL = "#17232f"
+PANEL2 = "#1e2d3b"
 GREEN = "#00e676"
 RED = "#ff5252"
 ORANGE = "#ffab40"
-WHITE = "#ffffff"
-GREY = "#aab7c4"
+WHITE = "#f3f6f9"
+GREY = "#91a0af"
+BORDER = "#2b3c4c"
 
 FONT = ("Segoe UI", 10)
-TITLE_FONT = ("Segoe UI", 19, "bold")
+BOLD = ("Segoe UI", 10, "bold")
+SMALL = ("Segoe UI", 9)
+TITLE = ("Segoe UI", 23, "bold")
+VALUE = ("Segoe UI", 25, "bold")
 
 
-# ==========================================
+# =========================================================
 # GENERAL HELPERS
-# ==========================================
+# =========================================================
 
 def run_powershell(command):
     try:
         result = subprocess.run(
             [
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                command
+                "powershell", "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-Command", command
             ],
             capture_output=True,
             text=True,
             timeout=10
         )
-        return result.stdout.strip()
+        return result.stdout.strip() or "Unavailable"
     except Exception:
         return "Unavailable"
 
 
 def parse_number(value):
-    """Extracts the first numeric value from a sensor string."""
     if value is None:
         return None
 
@@ -67,33 +69,34 @@ def parse_number(value):
         return None
 
     try:
-        number = float(match.group())
-        return number
+        return float(match.group())
     except ValueError:
         return None
 
 
 def get_cpu_name():
-    command = "(Get-CimInstance Win32_Processor).Name"
-    result = run_powershell(command)
-    return result or "Unavailable"
+    return run_powershell(
+        "(Get-CimInstance Win32_Processor).Name"
+    )
 
 
 def get_gpu_name():
-    command = "(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name"
-    result = run_powershell(command)
-    return result or "Unavailable"
+    return run_powershell(
+        "(Get-CimInstance Win32_VideoController | "
+        "Select-Object -First 1).Name"
+    )
 
 
 def get_motherboard():
-    command = "(Get-CimInstance Win32_BaseBoard | ForEach-Object { $_.Manufacturer + ' ' + $_.Product })"
-    result = run_powershell(command)
-    return result or "Unavailable"
+    return run_powershell(
+        "(Get-CimInstance Win32_BaseBoard | "
+        "ForEach-Object { $_.Manufacturer + ' ' + $_.Product })"
+    )
 
 
-# ==========================================
+# =========================================================
 # LIBRE HARDWARE MONITOR
-# ==========================================
+# =========================================================
 
 def get_lhm_data():
     try:
@@ -103,30 +106,15 @@ def get_lhm_data():
         )
 
         with urllib.request.urlopen(request, timeout=3) as response:
-            return json.loads(response.read().decode("utf-8"))
+            return json.loads(
+                response.read().decode("utf-8")
+            )
 
     except Exception:
         return None
 
 
-def find_sensor(node, sensor_name):
-    """Find a sensor by its exact name inside a category."""
-
-    if not isinstance(node, dict):
-        return None
-
-    children = node.get("Children", [])
-
-    for child in children:
-        if child.get("Text", "").strip().lower() == sensor_name.lower():
-            return parse_number(child.get("Value"))
-
-    return None
-
-
 def find_category(node, category_name):
-    """Find a category such as Temperatures or Levels."""
-
     if not isinstance(node, dict):
         return None
 
@@ -137,38 +125,39 @@ def find_category(node, category_name):
     return None
 
 
-def get_drive_data(drive_node):
-    """
-    Reads only:
-    Temperatures -> Composite Temperature
-    Levels -> Life
-    """
+def find_sensor(node, sensor_name):
+    if not isinstance(node, dict):
+        return None
 
+    for child in node.get("Children", []):
+        if child.get("Text", "").strip().lower() == sensor_name.lower():
+            return parse_number(child.get("Value"))
+
+    return None
+
+
+def get_drive_data(drive_node):
     result = {
         "temperature": None,
         "life": None
     }
 
     temperature_category = find_category(
-        drive_node,
-        "Temperatures"
+        drive_node, "Temperatures"
     )
 
     levels_category = find_category(
-        drive_node,
-        "Levels"
+        drive_node, "Levels"
     )
 
     if temperature_category:
         result["temperature"] = find_sensor(
-            temperature_category,
-            "Composite Temperature"
+            temperature_category, "Composite Temperature"
         )
 
     if levels_category:
         result["life"] = find_sensor(
-            levels_category,
-            "Life"
+            levels_category, "Life"
         )
 
     return result
@@ -179,6 +168,7 @@ def get_sensor_data():
 
     result = {
         "online": False,
+
         "cpu_temp": None,
         "cpu_load": None,
         "cpu_clock": None,
@@ -201,476 +191,1082 @@ def get_sensor_data():
 
     result["online"] = True
 
-    def walk(node, path=""):
+    def walk(node):
         if not isinstance(node, dict):
             return
 
-        name = node.get("Text", "")
-        current_path = path + "/" + name.lower()
-
+        name = node.get("Text", "").lower()
         hardware_id = node.get("HardwareId", "").lower()
 
         # CPU
-        if hardware_id.startswith("/amdcpu") or "ryzen 7 5800x3d" in name.lower():
-            temp_cat = find_category(node, "Temperatures")
-            load_cat = find_category(node, "Load")
-            clock_cat = find_category(node, "Clocks")
-            power_cat = find_category(node, "Powers")
+        if (
+            hardware_id.startswith("/amdcpu")
+            or "ryzen 7 5800x3d" in name
+        ):
+            temp = find_category(node, "Temperatures")
+            load = find_category(node, "Load")
+            clocks = find_category(node, "Clocks")
+            powers = find_category(node, "Powers")
 
-            if temp_cat:
-                value = find_sensor(temp_cat, "Core (Tctl/Tdie)")
-                if value is not None:
-                    result["cpu_temp"] = value
+            if temp:
+                result["cpu_temp"] = find_sensor(
+                    temp, "Core (Tctl/Tdie)"
+                )
 
-            if load_cat:
-                value = find_sensor(load_cat, "CPU Total")
-                if value is not None:
-                    result["cpu_load"] = value
+            if load:
+                result["cpu_load"] = find_sensor(
+                    load, "CPU Total"
+                )
 
-            if clock_cat:
-                value = find_sensor(clock_cat, "Cores (Average)")
-                if value is not None:
-                    result["cpu_clock"] = value
+            if clocks:
+                result["cpu_clock"] = find_sensor(
+                    clocks, "Cores (Average)"
+                )
 
-            if power_cat:
-                value = find_sensor(power_cat, "Package")
-                if value is not None:
-                    result["cpu_power"] = value
+            if powers:
+                result["cpu_power"] = find_sensor(
+                    powers, "Package"
+                )
 
         # GPU
-        if hardware_id.startswith("/gpu-amd") or "radeon rx 9070" in name.lower():
-            temp_cat = find_category(node, "Temperatures")
-            load_cat = find_category(node, "Load")
-            clock_cat = find_category(node, "Clocks")
-            power_cat = find_category(node, "Powers")
-            fan_cat = find_category(node, "Fans")
-            data_cat = find_category(node, "Data")
+        if (
+            hardware_id.startswith("/gpu-amd")
+            or "radeon rx 9070" in name
+        ):
+            temp = find_category(node, "Temperatures")
+            load = find_category(node, "Load")
+            clocks = find_category(node, "Clocks")
+            powers = find_category(node, "Powers")
+            fans = find_category(node, "Fans")
+            data_category = find_category(node, "Data")
 
-            if temp_cat:
+            if temp:
                 result["gpu_temp"] = find_sensor(
-                    temp_cat, "GPU Core"
+                    temp, "GPU Core"
                 )
-
                 result["gpu_hotspot"] = find_sensor(
-                    temp_cat, "GPU Hot Spot"
+                    temp, "GPU Hot Spot"
                 )
-
                 result["gpu_memory_temp"] = find_sensor(
-                    temp_cat, "GPU Memory"
+                    temp, "GPU Memory"
                 )
 
-            if load_cat:
+            if load:
                 result["gpu_load"] = find_sensor(
-                    load_cat, "GPU Core"
+                    load, "GPU Core"
                 )
 
-            if clock_cat:
+            if clocks:
                 result["gpu_clock"] = find_sensor(
-                    clock_cat, "GPU Core"
+                    clocks, "GPU Core"
                 )
 
-            if power_cat:
+            if powers:
                 result["gpu_power"] = find_sensor(
-                    power_cat, "GPU Package"
+                    powers, "GPU Package"
                 )
 
-            if fan_cat:
+            if fans:
                 result["gpu_fan"] = find_sensor(
-                    fan_cat, "GPU Fan"
+                    fans, "GPU Fan"
                 )
 
-            if data_cat:
+            if data_category:
                 result["gpu_memory_used"] = find_sensor(
-                    data_cat, "GPU Memory Used"
+                    data_category, "GPU Memory Used"
                 )
 
-        # SAMSUNG SSD
-        if "samsung ssd 970 evo plus 1tb" in name.lower():
+        # SSDs
+        if "samsung ssd 970 evo plus 1tb" in name:
             result["drives"]["Samsung SSD 970 EVO Plus 1TB"] = (
                 get_drive_data(node)
             )
 
-        # CRUCIAL SSD
-        if (
-            "ct1000p3ssd8" in name.lower()
-            or "crucial p3" in name.lower()
-        ):
+        if "ct1000p3ssd8" in name or "crucial p3" in name:
             result["drives"]["Crucial P3 1TB"] = (
                 get_drive_data(node)
             )
 
         for child in node.get("Children", []):
-            walk(child, current_path)
+            walk(child)
 
     walk(data)
 
     return result
 
 
-# ==========================================
+# =========================================================
 # SMART DIAGNOSTICS
-# ==========================================
+# =========================================================
 
 def check_temperature(name, value, warning, critical):
     if value is None:
-        return f"UNAVAILABLE: {name} sensor"
+        return "UNAVAILABLE", f"{name}: sensor unavailable"
 
     if value >= critical:
-        return f"CRITICAL: {name} temperature is {value:.1f} °C"
+        return "CRITICAL", f"{name}: {value:.1f} °C"
 
     if value >= warning:
-        return f"WARNING: {name} temperature is {value:.1f} °C"
+        return "WARNING", f"{name}: {value:.1f} °C"
 
-    return f"OK: {name} temperature is {value:.1f} °C"
+    return "OK", f"{name}: {value:.1f} °C"
 
 
 def check_health(name, value):
     if value is None:
-        return f"UNAVAILABLE: {name} health sensor"
+        return "UNAVAILABLE", f"{name}: health unavailable"
 
     if value <= 10:
-        return f"CRITICAL: {name} health is {value:.0f}%"
+        return "CRITICAL", f"{name}: {value:.0f}% health"
 
     if value <= 25:
-        return f"WARNING: {name} health is {value:.0f}%"
+        return "WARNING", f"{name}: {value:.0f}% health"
 
-    return f"OK: {name} health is {value:.0f}%"
+    return "OK", f"{name}: {value:.0f}% health"
 
 
 def run_smart_diagnostics(sensors):
-    lines = []
+    checks = []
 
-    lines.append("NOVAPC SMART DIAGNOSTICS")
-    lines.append("=" * 40)
-    lines.append("")
-
-    lines.append(
+    checks.append(
         check_temperature(
-            "CPU",
-            sensors["cpu_temp"],
-            80,
-            90
+            "CPU", sensors["cpu_temp"], 80, 90
         )
     )
 
-    lines.append("")
-
-    lines.append(
+    checks.append(
         check_temperature(
-            "GPU",
-            sensors["gpu_temp"],
-            80,
-            90
+            "GPU", sensors["gpu_temp"], 80, 90
         )
     )
 
-    lines.append("")
-
-    lines.append(
+    checks.append(
         check_temperature(
-            "GPU HOT SPOT",
-            sensors["gpu_hotspot"],
-            95,
-            105
+            "GPU Hot Spot", sensors["gpu_hotspot"], 95, 105
         )
     )
 
-    lines.append("")
-
-    drive_names = [
+    for name in [
         "Samsung SSD 970 EVO Plus 1TB",
         "Crucial P3 1TB"
-    ]
-
-    for drive_name in drive_names:
-        drive = sensors["drives"].get(drive_name)
+    ]:
+        drive = sensors["drives"].get(name)
 
         if drive is None:
-            lines.append(
-                f"UNAVAILABLE: {drive_name} not detected"
+            checks.append(
+                ("UNAVAILABLE", f"{name}: not detected")
             )
-            lines.append("")
             continue
 
-        lines.append(
+        checks.append(
             check_temperature(
-                drive_name,
-                drive["temperature"],
-                55,
-                70
+                name, drive["temperature"], 55, 70
             )
         )
 
-        lines.append(
-            check_health(
-                drive_name,
-                drive["life"]
-            )
+        checks.append(
+            check_health(name, drive["life"])
         )
 
-        lines.append("")
-
-    lines.append("=" * 40)
-    lines.append("DIAGNOSTIC CHECK COMPLETED")
-
-    return "\n".join(lines)
+    return checks
 
 
-# ==========================================
-# MAIN APPLICATION
-# ==========================================
+# =========================================================
+# NOVAPC APPLICATION
+# =========================================================
 
 class NovaPC:
 
     def __init__(self, root):
         self.root = root
         self.root.title(APP_NAME)
-        self.root.geometry("1100x780")
-        self.root.minsize(900, 650)
+        self.root.geometry("1250x820")
+        self.root.minsize(1050, 700)
         self.root.configure(bg=BG)
 
-        self.sensors = None
+        self.sensors = {}
         self.scan_text = ""
+        self.current_page = "Dashboard"
+        self.scan_running = False
 
-        self.create_interface()
+        self.cpu_history = deque(maxlen=60)
+        self.gpu_history = deque(maxlen=60)
+
+        self.create_layout()
+        self.show_page("Dashboard")
+
+        # Start monitoring
+        psutil.cpu_percent(interval=None)
         self.update_live_data()
 
-    # ======================================
-    # UI
-    # ======================================
+    # =====================================================
+    # MAIN LAYOUT
+    # =====================================================
 
-    def create_interface(self):
+    def create_layout(self):
+        self.sidebar = tk.Frame(
+            self.root,
+            bg=SIDEBAR,
+            width=220
+        )
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
 
-        header = tk.Frame(
+        self.content = tk.Frame(
             self.root,
             bg=BG
         )
-        header.pack(fill="x", padx=25, pady=(20, 10))
+        self.content.pack(
+            side="right",
+            fill="both",
+            expand=True
+        )
+
+        # Sidebar logo
+        logo = tk.Frame(self.sidebar, bg=SIDEBAR)
+        logo.pack(fill="x", padx=20, pady=(28, 35))
 
         tk.Label(
-            header,
+            logo,
             text="NOVAPC",
-            font=("Segoe UI", 25, "bold"),
+            bg=SIDEBAR,
             fg=GREEN,
-            bg=BG
-        ).pack(side="left")
+            font=("Segoe UI", 22, "bold")
+        ).pack(anchor="w")
 
         tk.Label(
-            header,
-            text="DIAGNOSTICS 3.3",
-            font=("Segoe UI", 12, "bold"),
-            fg=WHITE,
-            bg=BG
-        ).pack(side="left", padx=12, pady=(10, 0))
+            logo,
+            text="DIAGNOSTICS 4.0",
+            bg=SIDEBAR,
+            fg=GREY,
+            font=("Segoe UI", 8, "bold")
+        ).pack(anchor="w")
 
-        self.connection_label = tk.Label(
-            header,
-            text="SENSORS: CONNECTING...",
-            font=("Segoe UI", 9, "bold"),
+        tk.Frame(
+            self.sidebar,
+            bg=BORDER,
+            height=1
+        ).pack(fill="x", padx=15, pady=(0, 20))
+
+        self.nav_buttons = {}
+
+        for page, icon in [
+            ("Dashboard", "⌂"),
+            ("Monitoring", "◉"),
+            ("Diagnostics", "✓"),
+            ("Reports", "▤"),
+            ("Settings", "⚙")
+        ]:
+            button = tk.Button(
+                self.sidebar,
+                text=f"  {icon}   {page}",
+                command=lambda p=page: self.show_page(p),
+                anchor="w",
+                bg=SIDEBAR,
+                fg=GREY,
+                activebackground=PANEL2,
+                activeforeground=GREEN,
+                relief="flat",
+                bd=0,
+                font=BOLD,
+                padx=20,
+                pady=15,
+                cursor="hand2"
+            )
+            button.pack(fill="x", padx=10, pady=2)
+            self.nav_buttons[page] = button
+
+        # Sidebar bottom status
+        bottom = tk.Frame(self.sidebar, bg=SIDEBAR)
+        bottom.pack(side="bottom", fill="x", padx=20, pady=25)
+
+        tk.Frame(
+            bottom, bg=BORDER, height=1
+        ).pack(fill="x", pady=(0, 15))
+
+        tk.Label(
+            bottom,
+            text="SYSTEM STATUS",
+            bg=SIDEBAR,
+            fg=GREY,
+            font=("Segoe UI", 8, "bold")
+        ).pack(anchor="w")
+
+        self.sidebar_status = tk.Label(
+            bottom,
+            text="● CONNECTING",
+            bg=SIDEBAR,
             fg=ORANGE,
-            bg=BG
+            font=BOLD
         )
-        self.connection_label.pack(side="right", pady=12)
-
-        # SYSTEM CARDS
-
-        cards_frame = tk.Frame(
-            self.root,
-            bg=BG
-        )
-        cards_frame.pack(fill="x", padx=20, pady=10)
-
-        self.cpu_load_label = self.create_card(
-            cards_frame, "CPU LOAD"
-        )
-
-        self.ram_label = self.create_card(
-            cards_frame, "RAM USAGE"
-        )
-
-        self.disk_label = self.create_card(
-            cards_frame, "DISK C:"
-        )
-
-        # SENSOR CARDS
-
-        sensor_frame = tk.Frame(
-            self.root,
-            bg=BG
-        )
-        sensor_frame.pack(fill="x", padx=20, pady=10)
-
-        self.cpu_temp_label = self.create_card(
-            sensor_frame, "CPU TEMP"
-        )
-
-        self.gpu_temp_label = self.create_card(
-            sensor_frame, "GPU TEMP"
-        )
-
-        self.gpu_load_label = self.create_card(
-            sensor_frame, "GPU LOAD"
-        )
-
-        # BUTTONS
-
-        button_frame = tk.Frame(
-            self.root,
-            bg=BG
-        )
-        button_frame.pack(fill="x", padx=25, pady=15)
-
-        self.scan_button = tk.Button(
-            button_frame,
-            text="SCAN SYSTEM",
-            command=self.start_scan,
-            bg=GREEN,
-            fg="#101820",
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            padx=20,
-            pady=10,
-            cursor="hand2"
-        )
-        self.scan_button.pack(side="left", padx=(0, 10))
-
-        tk.Button(
-            button_frame,
-            text="SMART DIAGNOSTICS",
-            command=self.show_smart,
-            bg=PANEL2,
-            fg=WHITE,
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            padx=20,
-            pady=10,
-            cursor="hand2"
-        ).pack(side="left", padx=10)
-
-        tk.Button(
-            button_frame,
-            text="EXPORT REPORT",
-            command=self.export_report,
-            bg=PANEL2,
-            fg=WHITE,
-            font=("Segoe UI", 10, "bold"),
-            relief="flat",
-            padx=20,
-            pady=10,
-            cursor="hand2"
-        ).pack(side="left", padx=10)
-
-        # OUTPUT
-
-        output_frame = tk.Frame(
-            self.root,
-            bg=PANEL
-        )
-        output_frame.pack(
-            fill="both",
-            expand=True,
-            padx=25,
-            pady=(5, 20)
-        )
+        self.sidebar_status.pack(anchor="w", pady=6)
 
         tk.Label(
-            output_frame,
-            text="SYSTEM INFORMATION / DIAGNOSTICS",
-            bg=PANEL,
-            fg=GREEN,
-            font=("Segoe UI", 11, "bold")
-        ).pack(anchor="w", padx=15, pady=10)
+            bottom,
+            text="NovaPC Diagnostics 4.0",
+            bg=SIDEBAR,
+            fg=GREY,
+            font=("Segoe UI", 8)
+        ).pack(anchor="w", pady=(10, 0))
 
-        self.output = tk.Text(
-            output_frame,
-            bg="#0b1219",
+    # =====================================================
+    # PAGE HEADER
+    # =====================================================
+
+    def page_header(self, title, subtitle):
+        header = tk.Frame(self.content, bg=BG)
+        header.pack(fill="x", padx=30, pady=(25, 15))
+
+        left = tk.Frame(header, bg=BG)
+        left.pack(side="left")
+
+        tk.Label(
+            left,
+            text=title,
+            bg=BG,
             fg=WHITE,
-            insertbackground=GREEN,
-            font=("Consolas", 10),
-            relief="flat",
-            wrap="word",
-            padx=12,
-            pady=12
+            font=TITLE
+        ).pack(anchor="w")
+
+        tk.Label(
+            left,
+            text=subtitle,
+            bg=BG,
+            fg=GREY,
+            font=SMALL
+        ).pack(anchor="w", pady=(4, 0))
+
+        self.clock_label = tk.Label(
+            header,
+            text="",
+            bg=BG,
+            fg=GREY,
+            font=SMALL
         )
-        self.output.pack(
-            fill="both",
-            expand=True,
-            padx=12,
-            pady=(0, 12)
+        self.clock_label.pack(side="right", pady=10)
+
+        self.update_clock()
+
+    def update_clock(self):
+        if not self.root.winfo_exists():
+            return
+
+        self.clock_label.config(
+            text=datetime.datetime.now().strftime(
+                "%d.%m.%Y  |  %H:%M:%S"
+            )
         )
 
-        self.output.insert(
-            "end",
-            "Welcome to NovaPC Diagnostics 3.3\n\n"
-            "LibreHardwareMonitor must be running "
-            "with Remote Web Server enabled.\n\n"
-            "Press SCAN SYSTEM to begin.\n"
-        )
+        self.root.after(1000, self.update_clock)
 
-    def create_card(self, parent, title):
+    # =====================================================
+    # PAGE NAVIGATION
+    # =====================================================
 
+    def show_page(self, page):
+        self.current_page = page
+
+        for name, button in self.nav_buttons.items():
+            if name == page:
+                button.config(
+                    bg=PANEL2,
+                    fg=GREEN
+                )
+            else:
+                button.config(
+                    bg=SIDEBAR,
+                    fg=GREY
+                )
+
+        for widget in self.content.winfo_children():
+            widget.destroy()
+
+        if page == "Dashboard":
+            self.create_dashboard()
+
+        elif page == "Monitoring":
+            self.create_monitoring()
+
+        elif page == "Diagnostics":
+            self.create_diagnostics()
+
+        elif page == "Reports":
+            self.create_reports()
+
+        elif page == "Settings":
+            self.create_settings()
+
+    # =====================================================
+    # UI COMPONENTS
+    # =====================================================
+
+    def create_card(self, parent, title, subtitle=""):
         card = tk.Frame(
             parent,
             bg=PANEL,
-            padx=15,
-            pady=15,
-            highlightbackground="#304354",
-            highlightthickness=1
-        )
-
-        card.pack(
-            side="left",
-            fill="both",
-            expand=True,
-            padx=5,
-            pady=5
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            padx=18,
+            pady=16
         )
 
         tk.Label(
             card,
-            text=title,
-            font=("Segoe UI", 9, "bold"),
+            text=title.upper(),
+            bg=PANEL,
             fg=GREY,
-            bg=PANEL
+            font=("Segoe UI", 9, "bold")
         ).pack(anchor="w")
 
         value = tk.Label(
             card,
             text="--",
-            font=("Segoe UI", 22, "bold"),
+            bg=PANEL,
             fg=GREEN,
-            bg=PANEL
+            font=VALUE
         )
-        value.pack(anchor="w", pady=(8, 0))
+        value.pack(anchor="w", pady=(10, 2))
 
-        return value
+        detail = tk.Label(
+            card,
+            text=subtitle,
+            bg=PANEL,
+            fg=GREY,
+            font=SMALL
+        )
+        detail.pack(anchor="w")
 
-    # ======================================
-    # LIVE DATA
-    # ======================================
+        return card, value, detail
+
+    def create_section_title(self, parent, title):
+        tk.Label(
+            parent,
+            text=title.upper(),
+            bg=BG,
+            fg=WHITE,
+            font=("Segoe UI", 11, "bold")
+        ).pack(anchor="w", pady=(15, 10))
+
+    def create_action_button(self, parent, text, command, primary=False):
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=GREEN if primary else PANEL2,
+            fg=BG if primary else WHITE,
+            activebackground=GREEN,
+            activeforeground=BG,
+            relief="flat",
+            bd=0,
+            font=BOLD,
+            padx=18,
+            pady=11,
+            cursor="hand2"
+        )
+
+    # =====================================================
+    # DASHBOARD
+    # =====================================================
+
+    def create_dashboard(self):
+        self.page_header(
+            "Dashboard",
+            "Real-time overview of your PC hardware"
+        )
+
+        body = tk.Frame(self.content, bg=BG)
+        body.pack(fill="both", expand=True, padx=25, pady=5)
+
+        # First row
+        row1 = tk.Frame(body, bg=BG)
+        row1.pack(fill="x")
+
+        self.cpu_load_card, self.cpu_load_value, self.cpu_load_detail = (
+            self.create_card(row1, "CPU LOAD", "Processor utilization")
+        )
+        self.cpu_load_card.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.ram_card, self.ram_value, self.ram_detail = (
+            self.create_card(row1, "RAM USAGE", "System memory")
+        )
+        self.ram_card.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.disk_card, self.disk_value, self.disk_detail = (
+            self.create_card(row1, "DISK C:", "System drive")
+        )
+        self.disk_card.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        # Second row
+        row2 = tk.Frame(body, bg=BG)
+        row2.pack(fill="x", pady=12)
+
+        self.cpu_temp_card, self.cpu_temp_value, self.cpu_temp_detail = (
+            self.create_card(row2, "CPU TEMPERATURE", "Ryzen processor")
+        )
+        self.cpu_temp_card.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.gpu_temp_card, self.gpu_temp_value, self.gpu_temp_detail = (
+            self.create_card(row2, "GPU TEMPERATURE", "Radeon graphics")
+        )
+        self.gpu_temp_card.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.gpu_load_card, self.gpu_load_value, self.gpu_load_detail = (
+            self.create_card(row2, "GPU LOAD", "Graphics utilization")
+        )
+        self.gpu_load_card.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        # Hardware information
+        self.create_section_title(body, "Hardware monitoring")
+
+        hardware = tk.Frame(
+            body,
+            bg=PANEL,
+            padx=18,
+            pady=15,
+            highlightbackground=BORDER,
+            highlightthickness=1
+        )
+        hardware.pack(fill="x", padx=5)
+
+        self.hardware_labels = {}
+
+        for key, title in [
+            ("cpu", "CPU"),
+            ("gpu", "GPU"),
+            ("samsung", "SAMSUNG SSD"),
+            ("crucial", "CRUCIAL SSD")
+        ]:
+            line = tk.Frame(hardware, bg=PANEL)
+            line.pack(fill="x", pady=5)
+
+            tk.Label(
+                line,
+                text=title,
+                bg=PANEL,
+                fg=GREY,
+                font=BOLD,
+                width=17,
+                anchor="w"
+            ).pack(side="left")
+
+            label = tk.Label(
+                line,
+                text="Waiting for sensor data...",
+                bg=PANEL,
+                fg=WHITE,
+                font=FONT,
+                anchor="w"
+            )
+            label.pack(side="left")
+
+            self.hardware_labels[key] = label
+
+        # Actions
+        actions = tk.Frame(body, bg=BG)
+        actions.pack(fill="x", padx=5, pady=18)
+
+        self.create_action_button(
+            actions, "SCAN SYSTEM", self.start_scan, True
+        ).pack(side="left", padx=(0, 10))
+
+        self.create_action_button(
+            actions, "SMART DIAGNOSTICS",
+            lambda: self.show_page("Diagnostics")
+        ).pack(side="left", padx=5)
+
+    # =====================================================
+    # MONITORING PAGE
+    # =====================================================
+
+    def create_monitoring(self):
+        self.page_header(
+            "Monitoring",
+            "Live hardware sensors and temperature history"
+        )
+
+        body = tk.Frame(self.content, bg=BG)
+        body.pack(fill="both", expand=True, padx=30, pady=5)
+
+        cards = tk.Frame(body, bg=BG)
+        cards.pack(fill="x")
+
+        self.monitor_cpu, self.monitor_cpu_value, self.monitor_cpu_detail = (
+            self.create_card(cards, "CPU TEMP")
+        )
+        self.monitor_cpu.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.monitor_gpu, self.monitor_gpu_value, self.monitor_gpu_detail = (
+            self.create_card(cards, "GPU TEMP")
+        )
+        self.monitor_gpu.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.monitor_hotspot, self.monitor_hotspot_value, self.monitor_hotspot_detail = (
+            self.create_card(cards, "GPU HOT SPOT")
+        )
+        self.monitor_hotspot.pack(
+            side="left", fill="both", expand=True, padx=5
+        )
+
+        self.create_section_title(body, "Temperature history")
+
+        graph_panel = tk.Frame(
+            body,
+            bg=PANEL,
+            highlightbackground=BORDER,
+            highlightthickness=1,
+            padx=12,
+            pady=12
+        )
+        graph_panel.pack(fill="both", expand=True, padx=5)
+
+        self.graph = tk.Canvas(
+            graph_panel,
+            bg="#101923",
+            highlightthickness=0,
+            height=300
+        )
+        self.graph.pack(fill="both", expand=True)
+
+        self.graph.bind(
+            "<Configure>",
+            lambda event: self.draw_graph()
+        )
+
+        self.create_section_title(body, "Additional GPU sensors")
+
+        self.gpu_info_label = tk.Label(
+            body,
+            text="Waiting for sensor data...",
+            bg=BG,
+            fg=GREY,
+            font=FONT,
+            justify="left"
+        )
+        self.gpu_info_label.pack(anchor="w", padx=8)
+
+    def draw_graph(self):
+        if not hasattr(self, "graph"):
+            return
+
+        canvas = self.graph
+        canvas.delete("all")
+
+        width = canvas.winfo_width()
+        height = canvas.winfo_height()
+
+        if width < 100 or height < 100:
+            return
+
+        left = 45
+        right = width - 20
+        top = 20
+        bottom = height - 35
+
+        # Grid
+        for temp in range(0, 101, 20):
+            y = bottom - (temp / 100) * (bottom - top)
+
+            canvas.create_line(
+                left, y, right, y,
+                fill=BORDER,
+                dash=(3, 5)
+            )
+
+            canvas.create_text(
+                25, y,
+                text=str(temp),
+                fill=GREY,
+                font=("Segoe UI", 8)
+            )
+
+        canvas.create_text(
+            left, height - 12,
+            text="OLDER",
+            fill=GREY,
+            font=("Segoe UI", 8),
+            anchor="w"
+        )
+
+        canvas.create_text(
+            right, height - 12,
+            text="NOW",
+            fill=GREY,
+            font=("Segoe UI", 8),
+            anchor="e"
+        )
+
+        self.draw_graph_line(
+            self.cpu_history,
+            GREEN,
+            left, right, top, bottom
+        )
+
+        self.draw_graph_line(
+            self.gpu_history,
+            "#42a5f5",
+            left, right, top, bottom
+        )
+
+        canvas.create_text(
+            width - 150, 12,
+            text="CPU  ━",
+            fill=GREEN,
+            font=BOLD
+        )
+
+        canvas.create_text(
+            width - 70, 12,
+            text="GPU  ━",
+            fill="#42a5f5",
+            font=BOLD
+        )
+
+    def draw_graph_line(self, history, color, left, right, top, bottom):
+        if len(history) < 2:
+            return
+
+        points = []
+
+        for index, value in enumerate(history):
+            x = left + (
+                index / max(len(history) - 1, 1)
+            ) * (right - left)
+
+            value = max(0, min(100, value))
+
+            y = bottom - (
+                value / 100
+            ) * (bottom - top)
+
+            points.extend([x, y])
+
+        self.graph.create_line(
+            *points,
+            fill=color,
+            width=2,
+            smooth=True
+        )
+
+    # =====================================================
+    # DIAGNOSTICS PAGE
+    # =====================================================
+
+    def create_diagnostics(self):
+        self.page_header(
+            "Smart Diagnostics",
+            "Automatic hardware health and temperature checks"
+        )
+
+        body = tk.Frame(self.content, bg=BG)
+        body.pack(fill="both", expand=True, padx=30, pady=5)
+
+        actions = tk.Frame(body, bg=BG)
+        actions.pack(fill="x", pady=10)
+
+        self.create_action_button(
+            actions, "RUN DIAGNOSTICS",
+            self.show_smart, True
+        ).pack(side="left")
+
+        self.diagnostic_summary = tk.Label(
+            body,
+            text="Run a diagnostic check to inspect your hardware.",
+            bg=BG,
+            fg=GREY,
+            font=FONT
+        )
+        self.diagnostic_summary.pack(anchor="w", pady=12)
+
+        panel = tk.Frame(
+            body,
+            bg=PANEL,
+            highlightbackground=BORDER,
+            highlightthickness=1
+        )
+        panel.pack(fill="both", expand=True)
+
+        self.diagnostic_output = tk.Text(
+            panel,
+            bg=PANEL,
+            fg=WHITE,
+            insertbackground=GREEN,
+            font=("Consolas", 10),
+            relief="flat",
+            wrap="word",
+            padx=18,
+            pady=18
+        )
+        self.diagnostic_output.pack(
+            fill="both", expand=True, padx=5, pady=5
+        )
+
+        self.diagnostic_output.insert(
+            "end",
+            "NOVAPC SMART DIAGNOSTICS\n"
+            "========================================\n\n"
+            "Press RUN DIAGNOSTICS to start the check.\n"
+        )
+
+    def show_smart(self):
+        sensors = get_sensor_data()
+        self.sensors = sensors
+
+        if not sensors["online"]:
+            messagebox.showwarning(
+                APP_NAME,
+                "LibreHardwareMonitor is offline.\n\n"
+                "Open LibreHardwareMonitor and enable:\n"
+                "Options -> Remote Web Server -> Run"
+            )
+            return
+
+        checks = run_smart_diagnostics(sensors)
+
+        lines = [
+            "NOVAPC SMART DIAGNOSTICS",
+            "=" * 50,
+            datetime.datetime.now().strftime(
+                "Date: %d.%m.%Y %H:%M:%S"
+            ),
+            ""
+        ]
+
+        for status, description in checks:
+            lines.append(f"[{status}]  {description}")
+
+        lines.extend([
+            "",
+            "=" * 50,
+            "DIAGNOSTIC CHECK COMPLETED"
+        ])
+
+        report = "\n".join(lines)
+
+        if hasattr(self, "diagnostic_output"):
+            self.diagnostic_output.delete("1.0", "end")
+            self.diagnostic_output.insert("end", report)
+
+        self.scan_text = report
+
+        critical = sum(
+            1 for status, _ in checks if status == "CRITICAL"
+        )
+        warning = sum(
+            1 for status, _ in checks if status == "WARNING"
+        )
+        unavailable = sum(
+            1 for status, _ in checks if status == "UNAVAILABLE"
+        )
+
+        if critical:
+            color = RED
+            summary = f"{critical} critical issue(s) detected."
+        elif warning:
+            color = ORANGE
+            summary = f"{warning} warning(s) detected."
+        elif unavailable:
+            color = GREY
+            summary = f"{unavailable} sensor(s) unavailable."
+        else:
+            color = GREEN
+            summary = "All available checks passed."
+
+        self.diagnostic_summary.config(
+            text=summary,
+            fg=color
+        )
+
+    # =====================================================
+    # REPORTS PAGE
+    # =====================================================
+
+    def create_reports(self):
+        self.page_header(
+            "Reports",
+            "Generate, view and export system reports"
+        )
+
+        body = tk.Frame(self.content, bg=BG)
+        body.pack(fill="both", expand=True, padx=30, pady=5)
+
+        panel = tk.Frame(
+            body,
+            bg=PANEL,
+            padx=20,
+            pady=20,
+            highlightbackground=BORDER,
+            highlightthickness=1
+        )
+        panel.pack(fill="x", pady=10)
+
+        tk.Label(
+            panel,
+            text="SYSTEM REPORT",
+            bg=PANEL,
+            fg=WHITE,
+            font=("Segoe UI", 13, "bold")
+        ).pack(anchor="w")
+
+        tk.Label(
+            panel,
+            text="Scan your PC and export a detailed hardware report.",
+            bg=PANEL,
+            fg=GREY,
+            font=FONT
+        ).pack(anchor="w", pady=8)
+
+        buttons = tk.Frame(panel, bg=PANEL)
+        buttons.pack(anchor="w", pady=10)
+
+        self.create_action_button(
+            buttons, "GENERATE REPORT",
+            self.start_scan, True
+        ).pack(side="left", padx=(0, 10))
+
+        self.create_action_button(
+            buttons, "EXPORT REPORT",
+            self.export_report
+        ).pack(side="left")
+
+        self.create_section_title(body, "Latest report")
+
+        report_panel = tk.Frame(
+            body,
+            bg=PANEL,
+            highlightbackground=BORDER,
+            highlightthickness=1
+        )
+        report_panel.pack(fill="both", expand=True)
+
+        self.report_output = tk.Text(
+            report_panel,
+            bg="#101923",
+            fg=WHITE,
+            font=("Consolas", 9),
+            relief="flat",
+            wrap="word",
+            padx=15,
+            pady=15
+        )
+        self.report_output.pack(
+            fill="both", expand=True, padx=5, pady=5
+        )
+
+        self.report_output.insert(
+            "end",
+            "No report generated yet.\n"
+        )
+
+    # =====================================================
+    # SETTINGS PAGE
+    # =====================================================
+
+    def create_settings(self):
+        self.page_header(
+            "Settings",
+            "Application information and sensor configuration"
+        )
+
+        body = tk.Frame(self.content, bg=BG)
+        body.pack(fill="both", expand=True, padx=30, pady=5)
+
+        panel = tk.Frame(
+            body,
+            bg=PANEL,
+            padx=22,
+            pady=22,
+            highlightbackground=BORDER,
+            highlightthickness=1
+        )
+        panel.pack(fill="x", pady=10)
+
+        settings = [
+            ("Application", APP_NAME),
+            ("Sensor provider", "LibreHardwareMonitor"),
+            ("Sensor endpoint", SENSOR_URL),
+            ("Refresh interval", "2 seconds"),
+            ("Operating system", "Windows 10 / Windows 11"),
+            ("Interface", "Dark Gaming Dashboard"),
+            ("Version", "4.0")
+        ]
+
+        for name, value in settings:
+            line = tk.Frame(panel, bg=PANEL)
+            line.pack(fill="x", pady=8)
+
+            tk.Label(
+                line,
+                text=name,
+                bg=PANEL,
+                fg=GREY,
+                font=BOLD,
+                width=20,
+                anchor="w"
+            ).pack(side="left")
+
+            tk.Label(
+                line,
+                text=value,
+                bg=PANEL,
+                fg=WHITE,
+                font=FONT,
+                anchor="w"
+            ).pack(side="left")
+
+        self.create_section_title(body, "LibreHardwareMonitor")
+
+        tk.Label(
+            body,
+            text=(
+                "To receive live hardware data, LibreHardwareMonitor "
+                "must be running with Remote Web Server enabled.\n\n"
+                "Open LibreHardwareMonitor -> Options -> Remote Web "
+                "Server -> Run."
+            ),
+            bg=BG,
+            fg=GREY,
+            font=FONT,
+            justify="left"
+        ).pack(anchor="w", padx=5)
+
+    # =====================================================
+    # LIVE MONITORING
+    # =====================================================
 
     def update_live_data(self):
-
         try:
             cpu = psutil.cpu_percent(interval=None)
-
             memory = psutil.virtual_memory()
-            ram = memory.percent
-
             disk = psutil.disk_usage("C:\\")
-            disk_used = disk.percent
 
-            self.cpu_load_label.config(
-                text=f"{cpu:.1f}%"
-            )
+            if self.current_page == "Dashboard":
+                self.cpu_load_value.config(text=f"{cpu:.1f}%")
+                self.ram_value.config(text=f"{memory.percent:.1f}%")
+                self.disk_value.config(text=f"{disk.percent:.1f}%")
 
-            self.ram_label.config(
-                text=f"{ram:.1f}%"
-            )
+                self.ram_detail.config(
+                    text=f"{memory.used / (1024 ** 3):.1f} GB used"
+                )
 
-            self.disk_label.config(
-                text=f"{disk_used:.1f}%"
-            )
+                self.disk_detail.config(
+                    text=f"{disk.free / (1024 ** 3):.1f} GB free"
+                )
 
         except Exception:
             pass
@@ -679,129 +1275,161 @@ class NovaPC:
         self.sensors = sensors
 
         if sensors["online"]:
-
-            self.connection_label.config(
-                text="SENSORS: ONLINE",
+            self.sidebar_status.config(
+                text="● SENSORS ONLINE",
                 fg=GREEN
             )
-
-            cpu_temp = sensors["cpu_temp"]
-            gpu_temp = sensors["gpu_temp"]
-            gpu_load = sensors["gpu_load"]
-
-            self.cpu_temp_label.config(
-                text=(
-                    f"{cpu_temp:.1f} °C"
-                    if cpu_temp is not None else "--"
-                )
-            )
-
-            self.gpu_temp_label.config(
-                text=(
-                    f"{gpu_temp:.1f} °C"
-                    if gpu_temp is not None else "--"
-                )
-            )
-
-            self.gpu_load_label.config(
-                text=(
-                    f"{gpu_load:.1f}%"
-                    if gpu_load is not None else "--"
-                )
-            )
-
         else:
-
-            self.connection_label.config(
-                text="SENSORS: OFFLINE",
+            self.sidebar_status.config(
+                text="● SENSORS OFFLINE",
                 fg=RED
             )
 
-            self.cpu_temp_label.config(text="OFFLINE")
-            self.gpu_temp_label.config(text="OFFLINE")
-            self.gpu_load_label.config(text="OFFLINE")
+        if sensors["online"]:
+            cpu_temp = sensors["cpu_temp"]
+            gpu_temp = sensors["gpu_temp"]
+            hotspot = sensors["gpu_hotspot"]
+            gpu_load = sensors["gpu_load"]
 
-        self.root.after(
-            2000,
-            self.update_live_data
-        )
+            if cpu_temp is not None:
+                self.cpu_history.append(cpu_temp)
 
-    # ======================================
-    # SMART WINDOW
-    # ======================================
+            if gpu_temp is not None:
+                self.gpu_history.append(gpu_temp)
 
-    def show_smart(self):
+            if self.current_page == "Dashboard":
+                self.cpu_temp_value.config(
+                    text=self.format_value(cpu_temp, "°C")
+                )
+                self.gpu_temp_value.config(
+                    text=self.format_value(gpu_temp, "°C")
+                )
+                self.gpu_load_value.config(
+                    text=self.format_value(gpu_load, "%")
+                )
 
-        sensors = get_sensor_data()
-        self.sensors = sensors
+                self.hardware_labels["cpu"].config(
+                    text=self.format_value(cpu_temp, "°C")
+                )
+                self.hardware_labels["gpu"].config(
+                    text=self.format_value(gpu_temp, "°C")
+                )
 
-        if not sensors["online"]:
-            messagebox.showwarning(
-                "NovaPC Diagnostics",
-                "LibreHardwareMonitor is offline.\n\n"
-                "Open LibreHardwareMonitor and enable "
-                "Options -> Remote Web Server -> Run."
-            )
-            return
+                samsung = sensors["drives"].get(
+                    "Samsung SSD 970 EVO Plus 1TB"
+                )
+                crucial = sensors["drives"].get("Crucial P3 1TB")
 
-        report = run_smart_diagnostics(sensors)
+                self.hardware_labels["samsung"].config(
+                    text=self.drive_summary(samsung)
+                )
+                self.hardware_labels["crucial"].config(
+                    text=self.drive_summary(crucial)
+                )
 
-        self.output.delete("1.0", "end")
-        self.output.insert("end", report)
+            elif self.current_page == "Monitoring":
+                self.monitor_cpu_value.config(
+                    text=self.format_value(cpu_temp, "°C")
+                )
+                self.monitor_gpu_value.config(
+                    text=self.format_value(gpu_temp, "°C")
+                )
+                self.monitor_hotspot_value.config(
+                    text=self.format_value(hotspot, "°C")
+                )
 
-        self.scan_text = report
+                self.monitor_cpu_detail.config(
+                    text=f"CPU load: {self.format_value(sensors['cpu_load'], '%')}"
+                )
+                self.monitor_gpu_detail.config(
+                    text=f"GPU load: {self.format_value(gpu_load, '%')}"
+                )
+                self.monitor_hotspot_detail.config(
+                    text="GPU Hot Spot temperature"
+                )
 
-    # ======================================
+                self.gpu_info_label.config(
+                    text=(
+                        f"GPU Memory Temperature: "
+                        f"{self.format_value(sensors['gpu_memory_temp'], '°C')}\n"
+                        f"GPU Clock: {self.format_value(sensors['gpu_clock'], 'MHz')}\n"
+                        f"GPU Power: {self.format_value(sensors['gpu_power'], 'W')}\n"
+                        f"GPU Fan: {self.format_value(sensors['gpu_fan'], 'RPM')}\n"
+                        f"GPU Memory Used: "
+                        f"{self.format_value(sensors['gpu_memory_used'], 'MB')}"
+                    )
+                )
+
+                self.draw_graph()
+
+        else:
+            if self.current_page == "Dashboard":
+                self.cpu_temp_value.config(text="OFFLINE")
+                self.gpu_temp_value.config(text="OFFLINE")
+                self.gpu_load_value.config(text="OFFLINE")
+
+            elif self.current_page == "Monitoring":
+                self.monitor_cpu_value.config(text="OFFLINE")
+                self.monitor_gpu_value.config(text="OFFLINE")
+                self.monitor_hotspot_value.config(text="OFFLINE")
+
+        self.root.after(2000, self.update_live_data)
+
+    @staticmethod
+    def format_value(value, unit=""):
+        if value is None:
+            return "--"
+
+        return f"{value:.1f} {unit}".strip()
+
+    def drive_summary(self, drive):
+        if not drive:
+            return "Not detected"
+
+        temp = self.format_value(drive["temperature"], "°C")
+        life = self.format_value(drive["life"], "%")
+
+        return f"{temp}  |  Health: {life}"
+
+    # =====================================================
     # SYSTEM SCAN
-    # ======================================
+    # =====================================================
 
     def start_scan(self):
+        if self.scan_running:
+            return
 
-        self.scan_button.config(
-            state="disabled",
-            text="SCANNING..."
-        )
+        self.scan_running = True
 
-        self.output.delete("1.0", "end")
-        self.output.insert(
-            "end",
-            "Scanning system...\nPlease wait.\n"
-        )
+        if self.current_page == "Reports":
+            self.report_output.delete("1.0", "end")
+            self.report_output.insert(
+                "end", "Scanning system...\nPlease wait."
+            )
 
-        thread = threading.Thread(
+        threading.Thread(
             target=self.scan_system,
             daemon=True
-        )
-        thread.start()
+        ).start()
 
     def scan_system(self):
-
         lines = []
 
-        lines.append("=" * 55)
-        lines.append("NOVAPC SYSTEM SCAN")
-        lines.append("=" * 55)
-        lines.append("")
-
-        lines.append(
-            f"Date: {datetime.datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
-        )
-
-        lines.append(
-            f"Operating System: {platform.system()} {platform.release()}"
-        )
-
-        lines.append(
-            f"Computer: {platform.node()}"
-        )
-
-        lines.append("")
-        lines.append("HARDWARE INFORMATION")
-        lines.append("-" * 40)
-
-        lines.append(f"CPU: {get_cpu_name()}")
-        lines.append(f"GPU: {get_gpu_name()}")
-        lines.append(f"Motherboard: {get_motherboard()}")
+        lines.extend([
+            "=" * 60,
+            "NOVAPC DIAGNOSTICS 4.0 - SYSTEM REPORT",
+            "=" * 60,
+            "",
+            f"Date: {datetime.datetime.now().strftime('%d.%m.%Y %H:%M:%S')}",
+            f"Computer: {platform.node()}",
+            f"Operating System: {platform.system()} {platform.release()}",
+            "",
+            "HARDWARE INFORMATION",
+            "-" * 45,
+            f"CPU: {get_cpu_name()}",
+            f"GPU: {get_gpu_name()}",
+            f"Motherboard: {get_motherboard()}"
+        ])
 
         memory = psutil.virtual_memory()
 
@@ -809,14 +1437,15 @@ class NovaPC:
             f"RAM: {memory.total / (1024 ** 3):.1f} GB"
         )
 
-        lines.append("")
-        lines.append("STORAGE")
-        lines.append("-" * 40)
+        lines.extend([
+            "",
+            "STORAGE",
+            "-" * 45
+        ])
 
         for partition in psutil.disk_partitions():
             try:
                 usage = psutil.disk_usage(partition.mountpoint)
-
                 lines.append(
                     f"{partition.device} "
                     f"({partition.mountpoint}) - "
@@ -825,107 +1454,72 @@ class NovaPC:
             except Exception:
                 continue
 
-        lines.append("")
-        lines.append("HARDWARE SENSORS")
-        lines.append("-" * 40)
-
         sensors = get_sensor_data()
 
+        lines.extend([
+            "",
+            "HARDWARE SENSORS",
+            "-" * 45
+        ])
+
         if sensors["online"]:
+            sensor_items = [
+                ("CPU Temperature", sensors["cpu_temp"], "°C"),
+                ("CPU Load", sensors["cpu_load"], "%"),
+                ("CPU Clock", sensors["cpu_clock"], "MHz"),
+                ("CPU Power", sensors["cpu_power"], "W"),
+                ("GPU Temperature", sensors["gpu_temp"], "°C"),
+                ("GPU Hot Spot", sensors["gpu_hotspot"], "°C"),
+                ("GPU Memory Temperature", sensors["gpu_memory_temp"], "°C"),
+                ("GPU Load", sensors["gpu_load"], "%"),
+                ("GPU Clock", sensors["gpu_clock"], "MHz"),
+                ("GPU Power", sensors["gpu_power"], "W"),
+                ("GPU Fan", sensors["gpu_fan"], "RPM"),
+                ("GPU Memory Used", sensors["gpu_memory_used"], "MB")
+            ]
 
-            lines.append(
-                f"CPU Temperature: {sensors['cpu_temp']} °C"
-            )
+            for name, value, unit in sensor_items:
+                lines.append(
+                    f"{name}: {self.format_value(value, unit)}"
+                )
 
-            lines.append(
-                f"CPU Load: {sensors['cpu_load']}%"
-            )
+            lines.extend([
+                "",
+                "SSD INFORMATION",
+                "-" * 45
+            ])
 
-            lines.append(
-                f"CPU Clock: {sensors['cpu_clock']} MHz"
-            )
-
-            lines.append(
-                f"CPU Power: {sensors['cpu_power']} W"
-            )
-
-            lines.append("")
-
-            lines.append(
-                f"GPU Temperature: {sensors['gpu_temp']} °C"
-            )
-
-            lines.append(
-                f"GPU Hot Spot: {sensors['gpu_hotspot']} °C"
-            )
-
-            lines.append(
-                f"GPU Memory Temperature: {sensors['gpu_memory_temp']} °C"
-            )
-
-            lines.append(
-                f"GPU Load: {sensors['gpu_load']}%"
-            )
-
-            lines.append(
-                f"GPU Clock: {sensors['gpu_clock']} MHz"
-            )
-
-            lines.append(
-                f"GPU Power: {sensors['gpu_power']} W"
-            )
-
-            lines.append(
-                f"GPU Fan: {sensors['gpu_fan']} RPM"
-            )
-
-            lines.append(
-                f"GPU Memory Used: {sensors['gpu_memory_used']} MB"
-            )
-
-            lines.append("")
-            lines.append("SSD INFORMATION")
-            lines.append("-" * 40)
-
-            for drive_name in [
+            for name in [
                 "Samsung SSD 970 EVO Plus 1TB",
                 "Crucial P3 1TB"
             ]:
-
-                drive = sensors["drives"].get(drive_name)
+                drive = sensors["drives"].get(name)
 
                 if drive:
-
-                    lines.append(drive_name)
-
-                    temp = drive["temperature"]
-                    life = drive["life"]
-
+                    lines.append(name)
                     lines.append(
-                        f"Composite Temperature: "
-                        f"{temp if temp is not None else 'Unavailable'} °C"
+                        "Temperature: "
+                        + self.format_value(
+                            drive["temperature"], "°C"
+                        )
                     )
-
                     lines.append(
-                        f"Drive Health: "
-                        f"{life if life is not None else 'Unavailable'}%"
+                        "Health: "
+                        + self.format_value(drive["life"], "%")
                     )
-
-                    lines.append("")
-
                 else:
-                    lines.append(
-                        f"{drive_name}: NOT DETECTED"
-                    )
+                    lines.append(f"{name}: NOT DETECTED")
+
+                lines.append("")
 
         else:
-            lines.append(
-                "LibreHardwareMonitor: OFFLINE"
-            )
+            lines.append("LibreHardwareMonitor: OFFLINE")
 
-        lines.append("")
-        lines.append("=" * 55)
-        lines.append("SCAN COMPLETED")
+        lines.extend([
+            "",
+            "=" * 60,
+            "SCAN COMPLETED"
+        ])
 
         report = "\n".join(lines)
 
@@ -935,32 +1529,30 @@ class NovaPC:
         )
 
     def finish_scan(self, report):
-
-        self.output.delete("1.0", "end")
-        self.output.insert("end", report)
-
+        self.scan_running = False
         self.scan_text = report
 
-        self.scan_button.config(
-            state="normal",
-            text="SCAN SYSTEM"
-        )
+        if self.current_page == "Reports":
+            self.report_output.delete("1.0", "end")
+            self.report_output.insert("end", report)
 
-    # ======================================
-    # EXPORT
-    # ======================================
+    # =====================================================
+    # EXPORT REPORT
+    # =====================================================
 
     def export_report(self):
+        content = self.scan_text.strip()
 
-        content = self.output.get(
-            "1.0",
-            "end"
-        ).strip()
+        if not content:
+            if self.current_page == "Reports":
+                content = self.report_output.get(
+                    "1.0", "end"
+                ).strip()
 
         if not content:
             messagebox.showwarning(
-                "NovaPC",
-                "There is no report to export."
+                APP_NAME,
+                "Generate a report before exporting."
             )
             return
 
@@ -983,15 +1575,11 @@ class NovaPC:
             return
 
         try:
-            with open(
-                path,
-                "w",
-                encoding="utf-8"
-            ) as file:
+            with open(path, "w", encoding="utf-8") as file:
                 file.write(content)
 
             messagebox.showinfo(
-                "NovaPC Diagnostics",
+                APP_NAME,
                 f"Report saved successfully:\n{path}"
             )
 
@@ -1002,14 +1590,11 @@ class NovaPC:
             )
 
 
-# ==========================================
+# =========================================================
 # START APPLICATION
-# ==========================================
+# =========================================================
 
 if __name__ == "__main__":
-
     root = tk.Tk()
-
     app = NovaPC(root)
-
     root.mainloop()
