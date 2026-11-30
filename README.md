@@ -6,6 +6,7 @@ NovaPC Diagnostics is a Python-based desktop application designed to monitor PC 
 ## Application Screenshot
 
 ![NovaPC Diagnostics](screenshots/screenshot.png)
+
 ## Features
 
 - Live CPU monitoring
