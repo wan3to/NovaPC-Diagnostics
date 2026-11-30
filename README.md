@@ -3,6 +3,9 @@
 **Hardware Monitoring & Smart Diagnostics for Windows**
 
 NovaPC Diagnostics is a Python-based desktop application designed to monitor PC hardware, track system performance, and detect potential hardware issues.
+## Application Screenshot
+
+![NovaPC Diagnostics](screenshot/Screenshot.png)
 
 ## Features
 
