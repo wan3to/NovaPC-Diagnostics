@@ -1,0 +1,27 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
+
+# Build files
+build/
+dist/
+*.spec
+
+# Logs and reports
+*.log
+NovaPC_Report_*.txt
+
+# Windows
+Thumbs.db
+Desktop.ini
